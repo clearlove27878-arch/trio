@@ -1,0 +1,12 @@
+{
+  "name": "trio-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Windows task board for Codex, Antigravity and DeepSeek",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --no-warnings --test --test-isolation=none core.test.mjs planner/*.test.mjs",
+    "test:panel": "node --no-warnings --test --test-isolation=none panel.test.mjs",
+    "build": "powershell.exe -NoProfile -NonInteractive -File ./build.ps1"
+  }
+}
