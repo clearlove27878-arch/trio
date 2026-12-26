@@ -17,8 +17,14 @@ export function setup(args,{home=os.homedir(),root=import.meta.dirname}={}){
   for(const host of hosts){
     const codex=host==='codex';
     const vars={host,cli,doc,label:codex?'Codex':'反重力',rules:codex?'AGENTS.md':'GEMINI.md',
-      review:codex?'对端评审默认最新 Neon High，简单任务用最新 Helium High。':
-      '对端评审默认最新可用 Astra High。收到 dispatch 后用 codex_bridge/agent_codex 原样执行一次 dispatch.arguments，核对真实回执后 receive-review。用户明确允许发送给 DS 的纯文本任务可用 textReview=true 和 files=[]。'};
+      peer:codex?'反重力模型（如 Gemini、Neon、Helium、Hydrogen）':'Codex 模型（如 Astra、Luna）',
+      fallback:codex?'反重力走 `antigravity_bridge/ask_antigravity`（单次，不续接），DS 走 `deepseek_harness/deepseek_start`。':
+      'Codex 走 `codex_bridge/agent_codex`，DS 编码走 `deepseek_harness/deepseek_start`，已获外发许可的 DS 纯文本走 `deepseek_MCP/ask_deepseek`。',
+      review:codex?'默认最新 Neon High，简单任务用最新 Helium High。模块交付省略 reviewTask。直写仅限 prepare 授权的独占空目录。':
+      '默认最新可用 Astra High。仅明确获准外发的纯文本可用 textReview=true 和 files=[]。',
+      consent:codex?'仅本对话明确要求 DS 才用 deepseek_consent 开启，已授权不重复询问。停用先关闭对话开关。':
+      '已获本任务授权用 allow，否则等面板授权，至多问一次。仅用户可开项目免询问。',
+      native:codex?'':'仅当 dispatch.tool 为 codex_bridge/agent_codex 时原样执行一次 dispatch.arguments，核对 thread_id 与 resumed 后将真实回执交 receive-review。'};
     entries.push({file:path.join(codex?path.join(home,'.codex'):gem,'skills','trio','SKILL.md'),
       body:template.replace(/{{(\w+)}}/g,(_,key)=>vars[key])});
   }

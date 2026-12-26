@@ -1,9 +1,10 @@
 // Run only in the original Antigravity terminal. Never synthesize host metadata.
 import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
+import {maxReviewSeconds,outerWaitMs} from '../../planner/limits.mjs';
 const cli=resolve(import.meta.dirname,'../../trio.mjs');
 const command=(args,record)=>{
-  const r=spawnSync(process.execPath,['--no-warnings',cli,...args],{encoding:'utf8',input:record?JSON.stringify(record):undefined,windowsHide:true,timeout:225000});
+  const r=spawnSync(process.execPath,['--no-warnings',cli,...args],{encoding:'utf8',input:record?JSON.stringify(record):undefined,windowsHide:true,timeout:outerWaitMs(maxReviewSeconds)+15000});
   if(r.error)throw Error(r.error.code);
   if(!r.stdout?.trim())throw Error('CLI could not run, status '+r.status);
   const body=JSON.parse(r.stdout);

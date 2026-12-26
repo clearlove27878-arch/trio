@@ -1,5 +1,7 @@
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
+import {reviewBudget,outerWaitMs,textWaitMs,harnessWaitMs,maxModuleSeconds} from './planner/limits.mjs';
 import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {connect} from 'node:net';
 import {homedir} from 'node:os';
 import path from 'node:path';
@@ -7,11 +9,17 @@ import {createInterface} from 'node:readline';
 import {existsSync, readFileSync, readdirSync, realpathSync, lstatSync} from 'node:fs';
 
 const base=path.join(homedir(),'Documents','Codex','tools','deepseek-bridge');
+const loadLocal=createRequire(import.meta.url);
+export function codexConsent(thread){
+  if(!thread || thread!==process.env.CODEX_THREAD_ID)return false;
+  try{return loadLocal(path.join(base,'lib','codex-consent.mjs')).isEnabled(base,thread)}
+  catch{return false}
+}
 const textPath=path.join(homedir(),'.gemini','config','deepseek-mcp','server.mjs');
 const bridge=path.join(homedir(),'AppData','Local','CodexAntigravityBridge');
 // An unclassified bridge failure can occur after the worker was spawned.
 // Only explicit pre-launch failures may release the reservation immediately.
-const preflight=new Set(('invalid_arguments invalid_scope invalid_workspace invalid_session_id invalid_path session_unknown '+
+const preflight=new Set(('codex_consent_required codex_thread_missing subagent_blocked invalid_arguments invalid_scope invalid_workspace invalid_session_id invalid_path session_unknown '+
   'invalid_credential settings_missing settings_invalid workspace_busy workspace_not_registered workspace_unreadable workspace_symlink '+
   'forbidden_workspace reparse_path profile_missing dsh_incompatible dsh_not_found dsh_unrecognized_launcher '+
   'worker_missing worker_spawn_failed baseline_too_large backup_too_large dirty_scope_conflict compatibility_blocked '+
@@ -34,7 +42,7 @@ export function installation(){
   return {
     panel:existsSync(panel),codexMonitor:existsSync(path.join(dir,'..','CodexMonitor','CodexMonitor.exe')),
     antigravityPlugin:existsSync(path.join(gem,'plugins','usage-monitor','plugin.json')),sidecar,
-    workflow:existsSync(path.join(dir,'README.md'))&&existsSync(path.join(dir,'trio.mjs')),
+    workflow:['README.md','trio.mjs','module-files.mjs','module_turn.py'].every(name=>existsSync(path.join(dir,name))),
     codexSkill:wired(path.join(homedir(),'.codex','skills','trio','SKILL.md'),'codex'),
     antigravitySkill:wired(path.join(gem,'skills','trio','SKILL.md'),'antigravity'),
     reviewBridge:[path.join(bridge,'.venv','Scripts','python.exe'),path.join(gem,'codex-bridge','bridge.py'),
@@ -67,13 +75,17 @@ export function heartbeat(id){
 }
 // The installed text bridge holds an OS lock for the entire request and commits
 // a complete turn before sending its result. Never start a model to inspect it.
-export async function inspectText({session,started,expected,worker,bridgePid}){
+export function workersBusy({worker,bridgePid}){
   for(const pid of [worker,bridgePid]){
     if(pid==null)continue;
-    if(!Number.isSafeInteger(pid)||pid<=0)throw Error('文本进程标识异常');
-    try{process.kill(pid,0);return {busy:true}}
-    catch(e){if(e.code!=='ESRCH')throw Error('无法确认文本进程已结束')}
+    if(!Number.isSafeInteger(pid)||pid<=0)throw Error('进程标识异常');
+    try{process.kill(pid,0);return true}
+    catch(e){if(e.code!=='ESRCH')throw Error('无法确认进程已结束')}
   }
+  return false;
+}
+export async function inspectText({session,started,expected,worker,bridgePid}){
+  if(workersBusy({worker,bridgePid}))return {busy:true};
   const dir=realpathSync(path.join(path.dirname(textPath),'.sessions'));
   const digest=s=>createHash('sha256').update(s).digest('hex');
   const name=digest(session),key=digest((process.platform==='win32'?dir.toLowerCase():dir)+'\0'+name);
@@ -97,7 +109,17 @@ export async function inspectText({session,started,expected,worker,bridgePid}){
     throw Error('文本会话和派发内容不一致，不接收回执');
   return {reply:turn.assistant};
 }
-function talk(exe,args,payload,rpc,timeout,onStart){
+// Only an absent local launcher can select the host's registered MCP tool.
+// A server rejection (including a failed compatibility check) must not do so.
+function missingLaunch(code){
+  return Object.assign(Error('桥接无法启动 '+(code??'')),{rejected:true,
+    transportUnavailable:['ENOENT','ENOTDIR','ENOEXEC'].includes(code)});
+}
+function entryFile(file){
+  try{lstatSync(file)}catch(e){throw missingLaunch(e.code)}
+  return file;
+}
+function talk(exe,args,payload,timeout,onStart){
   return new Promise((resolve,reject)=>{
     let settled=false;
     const child=spawn(exe,args,{cwd:import.meta.dirname,windowsHide:true,stdio:['pipe','pipe','pipe'],shell:false});
@@ -107,14 +129,13 @@ function talk(exe,args,payload,rpc,timeout,onStart){
       if(err)reject(err);else resolve(val);
     };
     const timer=setTimeout(()=>{finish(Error('等待桥接超时，需核对原任务'));child.kill()},timeout);
-    child.on('error',e=>finish(Object.assign(Error('桥接无法启动 '+(e.code??'')),{rejected:!child.pid})));
+    child.on('error',e=>finish(child.pid?Error('桥接进程异常，需核对原任务'):missingLaunch(e.code)));
     child.on('close',()=>finish(Error('桥接未返回有效回执')));
     child.stderr.resume();
     child.stdin.on('error',()=>finish(Error('桥接通信中断')));
     createInterface({input:child.stdout}).on('line',s=>{
       try{
         const v=JSON.parse(s);
-        if(!rpc)return finish(null,v);
         if(v.id!==2)return;
         if(v.error)return finish(Error('MCP 请求被拒绝'));
         const body=v.result.structuredContent??JSON.parse(v.result.content[0].text);
@@ -128,18 +149,71 @@ function talk(exe,args,payload,rpc,timeout,onStart){
     if(onStart&&child.pid){
       try{onStart(child.pid)}catch(error){child.kill();finish(error);return}
     }
-    if(rpc){
-      for(const o of [{id:1,method:'initialize',params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'trio',version:'1'}}},{method:'notifications/initialized'}, {id:2,method:'tools/call',params:payload}])
-        child.stdin.write(JSON.stringify({jsonrpc:'2.0',...o})+'\n');
-    }else child.stdin.end(JSON.stringify(payload));
+    for(const o of [{id:1,method:'initialize',params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'trio',version:'1'}}},{method:'notifications/initialized'}, {id:2,method:'tools/call',params:payload}])
+      child.stdin.write(JSON.stringify({jsonrpc:'2.0',...o})+'\n');
   });
 }
-export function ds(name,args,onStart){
+export function ds(name,args,onStart,threadId){
+  if(threadId&&['deepseek_start','ask_deepseek'].includes(name)&&!codexConsent(threadId))
+    throw Object.assign(Error('当前 Codex 对话未授权 DeepSeek'),{rejected:true});
   const server=name==='ask_deepseek'?textPath:path.join(base,'server.mjs');
-  if(!existsSync(server))throw Object.assign(Error('DS 桥未安装'),{rejected:true});
-  return talk(process.execPath,[server],{name,arguments:args},true,240000,onStart);
+  entryFile(server);
+  const timeout=name==='ask_deepseek'?textWaitMs(args.timeout_seconds??120):harnessWaitMs;
+  return talk(process.execPath,[server],{name,arguments:args,...(threadId?{_meta:{threadId}}:{})},timeout,onStart);
 }
-export function review(target,cwd,prompt,model,effort){
+export async function bridgeBusy(wait=false){
   const python=path.join(bridge,'.venv','Scripts','python.exe');
-  return talk(python,['-I','-B',path.join(import.meta.dirname,'review.py')],{target,cwd,prompt,model,effort},false,200000);
+  const probe=path.join(import.meta.dirname,'review.py');
+  // A reverse-only MCP installation may not have local Python. The native
+  // tool and the actual worker still enforce their own lock in all cases.
+  if(!existsSync(python)||!existsSync(probe))return false;
+  return new Promise((resolve,reject)=>{
+    execFile(python,['-I','-B',entryFile(probe),wait?'--wait-idle':'--probe'],{windowsHide:true,timeout:10000},(err,out)=>{
+      if(err||!['ready','busy','unavailable'].includes(out.trim()))return reject(Error('桥接占用状态无法核实'));
+      resolve(out.trim()==='busy');
+    });
+  });
+}
+export function review(target,cwd,prompt,model,effort,timeoutSeconds,onStart){
+  const python=path.join(bridge,'.venv','Scripts','python.exe');
+  const timeout_seconds=reviewBudget({reviewTimeoutSeconds:timeoutSeconds});
+  return runReview(python,['-I','-B',entryFile(path.join(import.meta.dirname,'review.py'))],
+    {target,cwd,prompt,model,effort,timeout_seconds},onStart);
+}
+export function moduleTurn(payload,onStart,onProgress){
+  const python=path.join(bridge,'.venv','Scripts','python.exe');
+  return runReview(python,['-I','-B',entryFile(path.join(import.meta.dirname,'module_turn.py'))],payload,onStart,onProgress);
+}
+// Wait for the single-response Python process to close before releasing a call.
+export function runReview(exe,args,payload,onStart,onProgress){
+  return new Promise((resolve,reject)=>{
+    let inputFailed=false;
+    const watching=payload.watch?.limit===maxModuleSeconds;
+    // A 1 Mi-character module reply can expand sixfold on the ASCII JSON pipe.
+    const maxBuffer=(payload.round?8:2)*1024*1024;
+    const child=execFile(exe,args,{cwd:import.meta.dirname,windowsHide:true,shell:false,
+      timeout:outerWaitMs(watching?maxModuleSeconds:payload.timeout_seconds),maxBuffer,encoding:'utf8'},(err,stdout)=>{
+      if(!child.pid)return reject(missingLaunch(err?.code));
+      const interrupted=error=>resolve({status:'interrupted',error});
+      if(err?.killed&&err.code!=='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+        return resolve({status:'timeout',outerTimeout:true,error:'外层桥接等待超时，未收到完整回执'});
+      if(err||inputFailed)return interrupted('桥接已退出，未收到有效回执。请核对原任务。');
+      let result;
+      try{result=JSON.parse(stdout)}catch{}
+      if(!result||typeof result.status!=='string')
+        return interrupted('桥接回执不完整，未采纳结果');
+      resolve(result);
+    });
+    child.stdin?.on('error',()=>{inputFailed=true});
+    if(watching&&onProgress&&child.stderr)createInterface({input:child.stderr}).on('line',line=>{
+      if(!line.startsWith('trio-progress '))return;
+      // Progress is advisory. A stale receipt or busy panel must not kill a live job.
+      try{onProgress(JSON.parse(line.slice(14)))}catch{}
+    });
+    if(!child.pid)return;
+    try{
+      onStart?.(child.pid);
+      child.stdin.end(JSON.stringify(payload));
+    }catch(error){child.kill();reject(error)}
+  });
 }

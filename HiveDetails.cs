@@ -165,6 +165,59 @@ public partial class TrioPanel:UserControl {
     foreach(var t in tasks)AddJob(body,t);
     if(NeedsGrant)Actions(body,ActionButton("open-grant","处理 DS 授权",ShowGrant,"primary"));
   }
+  bool HasDelivery(D task){
+    return Str(task,"id")=="module"&&Str(task,"state")=="done"&&Str(task,"owner")!=Host&&
+      !Yes(task,"textOnly")&&Str(task,"outputRoot")!=""&&Rows(task,"artifacts").Length>0;
+  }
+  void DeliveryRows(StackPanel body,D task){
+    var files=Rows(task,"artifacts");
+    var label=Cols(Flex(Text("交回结果",15,Ink,true)),Text(files.Length+" 个文件",14,Sub));
+    body.Children.Add(Inset(label,0,12,4,6));
+    var rows=new StackPanel();
+    for(int i=0;i<files.Length;i++){
+      int index=i;
+      var file=files[i];string name=Str(file,"path");
+      long n;long.TryParse(Str(file,"bytes"),out n);
+      string size=n>=1024?(n/1024d).ToString("0.#")+" KB":n+" B";
+      string status=Items(task,"reused").Contains(name)?"沿用上版":Items(task,"edited").Contains(name)?"局部修订":"已交付";
+      rows.Children.Add(Divider(Option("artifact-"+i,name,Icon("doc",21,Blue),
+        ()=>ShowDelivery(task,index),status+" · "+size),i>0));
+    }
+    body.Children.Add(Box(rows,"#F0F5FF",10,4,2));
+  }
+  bool loadingFile;
+  async void ShowDelivery(D task,int index){
+    if(loadingFile)return;
+    var original=dim;string card=id,version=rev;
+    string name=Str(Rows(task,"artifacts")[index],"path");
+    loadingFile=true;
+    try{
+      var file=await Task.Run(()=>CLI("artifact "+card+" "+index+" "+version));
+      if(detached||closed||original!=dim||card!=id||version!=rev)return;
+      var body=Dialog("file","文件预览",Icon("doc",22,Blue));
+      body.Children.Add(Text(name,15,Ink,true,true));
+      Actions(body,ActionButton("file-back","返回交回结果",()=>ShowTask(task)),
+        ActionButton("file-locate","在文件夹中显示",()=>LocateDelivery(Str(file,"file")),"primary"));
+      if(Str(file,"text")==""){
+        body.Children.Add(Info("此文件较大或不是 UTF-8 文本，请在文件夹中查看。"));
+        return;
+      }
+      var preview=new TextBox{Text=Str(file,"text"),IsReadOnly=true,IsUndoEnabled=false,TextWrapping=TextWrapping.Wrap,
+        FontSize=15,Foreground=Paint(Ink),Background=Paint("#F0F5FF"),BorderThickness=new Thickness(0),
+        VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=Math.Max(180,surface.ActualHeight-215)};
+      AutomationProperties.SetAutomationId(preview,"artifact-preview");
+      body.Children.Add(Inset(Box(preview,"#F0F5FF",10,12,11),0,12));
+    }catch(Exception ex){
+      if(!closed&&!detached&&original==dim&&card==id&&version==rev)Message("无法查看交付文件",ex.Message);
+    }finally{loadingFile=false;}
+  }
+  void LocateDelivery(string file){
+    try{
+      if(!File.Exists(file))throw new IOException("交付文件已移动或删除。");
+      string explorer=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
+      using(Process.Start(new ProcessStartInfo(explorer,"/select,\""+file+"\""){UseShellExecute=false})){}
+    }catch(Exception ex){Message("无法定位交付文件",ex.Message);}
+  }
   void ShowTask(D t){
     string task=Str(t,"id"),who=Str(t,"owner"),state=Str(t,"state");
     var body=Dialog("job",Str(t,"title"),Logo(who,24));
@@ -173,6 +226,7 @@ public partial class TrioPanel:UserControl {
     if(Brief(t)!="")body.Children.Add(Field("分工",Brief(t)));
     var needs=Items(t,"blockedBy").Select(x=>tasks.FirstOrDefault(j=>Str(j,"id")==x.ToString())).Where(j=>j!=null).Select(j=>Str(j,"title")).ToArray();
     if(needs.Length>0)body.Children.Add(Field("等待前序",String.Join("、",needs)));
+    if(Str(t,"queuedAt")!="")body.Children.Add(Field("进入队列",LocalStamp(Str(t,"queuedAt"))));
     if(Str(t,"started")!="")body.Children.Add(Field("最近派发",LocalStamp(Str(t,"started"))));
     if(Str(t,"ended")!="")body.Children.Add(Field("结束时间",LocalStamp(Str(t,"ended"))));
     if(Yes(t,"current")&&Yes(t,"active")){
@@ -181,9 +235,17 @@ public partial class TrioPanel:UserControl {
         lastBeat=Inset(Text("",14,Sub),0,6,0,6);body.Children.Add(lastBeat);UpdateTime();
       }
     }
-    if(task=="build"&&!Yes(t,"planOnly"))body.Children.Add(Option("scope","工作区与目标文件",Icon("folder"),ShowWorkspace));
-    if(Items(t,"changes").Any())body.Children.Add(Field("实际改动",String.Join("\n",Items(t,"changes"))));
-    if(Str(t,"result")!=""){
+    if((task=="build"&&!Yes(t,"planOnly"))||task=="module")body.Children.Add(Option("scope","工作区与目标文件",Icon("folder"),ShowWorkspace));
+    if(task=="module"){
+      var turns=Rows(t,"turns");
+      string session=turns.Any(x=>Yes(x,"resumed"))?"原会话已续接":Str(t,"conversation")!=""?"已记录会话":"等待首轮回执";
+      var field=Field("会话",session);
+      AutomationProperties.SetAutomationId(field,"module-session");body.Children.Add(field);
+    }
+    bool delivered=HasDelivery(t);
+    if(delivered)DeliveryRows(body,t);
+    else if(Items(t,"changes").Any()&&task!="module")body.Children.Add(Field("实际改动",String.Join("\n",Items(t,"changes"))));
+    if(!delivered&&Str(t,"result")!=""){
       string label=task=="accept"?"验收记录":state=="failed"?"失败信息":state=="done"?"交回结果":"只读计划";
       body.Children.Add(Inset(Text(label,15,Ink,true),0,9,0,7));
       body.Children.Add(Info(Str(t,"result")));
@@ -195,6 +257,8 @@ public partial class TrioPanel:UserControl {
       }
     }
     if(who==DS&&NeedsGrant)Actions(body,ActionButton("open-grant","处理 DS 授权",ShowGrant,"primary"));
+    if(state=="queued"&&Yes(t,"current"))
+      Actions(body,ActionButton("cancel-wait","取消排队并交回主控",Command("handover",task)));
     if(Yes(t,"current")&&!Yes(t,"active")&&(state=="planned"||state=="failed")&&who!=Host)
       Actions(body,ActionButton("handover","交回主控",Command("handover",task)));
   }
@@ -249,14 +313,16 @@ public partial class TrioPanel:UserControl {
       Actions(body,ActionButton("jobs","任务分配",ShowStages));return;
     }
     if(asked){
-      keep=new CheckBox{Content="本项目后续任务免询问",FontSize=14.5,Foreground=Paint(Ink),VerticalContentAlignment=VerticalAlignment.Center};
-      AutomationProperties.SetAutomationId(keep,"keep");body.Children.Add(Inset(keep,0,12,0,4));
+      if(Host==AG){
+        keep=new CheckBox{Content="本项目后续任务免询问",FontSize=14.5,Foreground=Paint(Ink),VerticalContentAlignment=VerticalAlignment.Center};
+        AutomationProperties.SetAutomationId(keep,"keep");body.Children.Add(Inset(keep,0,12,0,4));
+      }
       Action allow=Command("allow"),always=Command("remember");
       Actions(body,ActionButton("decline","由主控接手",Command("stop"),"danger"),
         ActionButton("allow","允许本任务",()=>{if(keep!=null&&keep.IsChecked==true)always();else allow();},"primary"));
     }else{
       Actions(body,ActionButton("stop","停用 DS",Command("stop"),"danger"),
-        remember?null:ActionButton("remember","开启项目免询问",Command("remember"),"primary"));
+        Host!=AG||remember?null:ActionButton("remember","开启项目免询问",Command("remember"),"primary"));
     }
   }
 }

@@ -22,6 +22,15 @@ test('双端安装只预览，显式写入后可重复执行，保留自定义�
   for(const [i,host] of ['codex','antigravity'].entries()){
     const skill=fs.readFileSync(entries[i].file,'utf8');
     assert.ok(skill.includes('host="'+host+'"')&&skill.includes(path.join(root,'trio.mjs'))&&!skill.includes('{{'));
+    assert.ok(skill.includes('默认跨模型委派入口')&&skill.includes('DeepSeek')&&skill.includes(i===0?'Neon':'Astra'));
+    assert.ok(skill.includes('无需前缀')&&skill.includes('不构成派发或 DS 授权'));
+    assert.ok(skill.includes('自动回退原生 MCP')&&skill.includes('fallbackTool')&&skill.includes('receive-mcp'));
+    assert.ok(skill.includes('deepseek_harness/deepseek_start')&&skill.includes(i===0?'antigravity_bridge/ask_antigravity':'codex_bridge/agent_codex'));
+    assert.equal(skill.includes('deepseek_MCP/ask_deepseek'),i===1);
+    assert.equal(skill.includes('deepseek_consent'),i===0);
+    assert.equal(skill.includes('receive-review'),i===1);
+    assert.ok(skill.includes('按需查阅')&&skill.includes('approve-plan')&&skill.includes('ds=false'));
+    assert.ok(skill.includes('状态不明只核对原调用')&&skill.includes('权限或策略拒绝'));
   }
   assert.equal(JSON.parse(fs.readFileSync(entries[2].file)).command,path.join(root,'Trio.exe'));
   fs.unlinkSync(entries[0].file);

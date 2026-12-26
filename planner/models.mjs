@@ -1,5 +1,6 @@
-import {route,excludesDS,excludesPeer} from './router.mjs';
+import {route,excludesDS,excludesPeer,dsLead,aboutRouting,longModule} from './router.mjs';
 import {efforts,loadCatalog} from './catalog.mjs';
+import {reviewBudget,textBudget,maxModuleSeconds} from './limits.mjs';
 
 const norm=s=>s.normalize('NFKC').toLowerCase().trim().replace(/[()]/g,' ').replace(/[\s_-]+/g,' ').trim();
 const escape=s=>s.replace(/[.*+?^$()|[\]\\]/g,'\\$&');
@@ -24,7 +25,7 @@ function aliases(rows){
 }
 const reject=/(?:不要|不准|禁用|不用|别用|不要用|禁止|不要调用|不调用|不用调用|避免|exclude|without|do not use|don't use)\s*(?:再|使用|调用|选择|给|派给|用)?\s*(?:最新的?)?\s*$/i;
 const command=/(?:调用|使用|选用|选择|指派|换成|切换[至到]|改用|交给|派给|指定|模型|请|让|用|我要|use|call|assign|model|@)\s*[:=：]?\s*(?:最新的?)?\s*$/i;
-const job=/^\s*(?:[：:,，]|负责|帮我|来|做|写|算|起草|检查|分析|复核|校对|在|和|与|给|核算|审阅|评审|审查|review|check|$)/i;
+const job=/^\s*(?:[：:,，、+&]|一起|同时|并行|分别|负责|帮我|来|做|写|算|起草|检查|分析|复核|校对|在|和|与|给|核算|计算|实现|处理|审阅|评审|审查|review|check|$)/i;
 function detect(raw,rows){
   const text=raw.normalize('NFKC').replace(/(?:测试用例|示例文本|测试输入|字面量|test input)\s*[:：]?\s*(?:“[^”]*”|"[^"]*"|「[^」]*」)/gi,'')
     .replace(/\((low|medium|high|xhigh)\)/gi,' $1').replace(/Orchestrator\s*\(([^()]+)\)/gi,'Orchestrator $1');
@@ -33,7 +34,8 @@ function detect(raw,rows){
   if(!list)return {denied};
   const pattern=new RegExp('(?<![a-z0-9_.-])('+list+')(?:[ _-]+(low|medium|high|xhigh))?(?![a-z0-9_-])','ig');
   for(const m of text.matchAll(pattern)){
-    const pre=text.slice(0,m.index),post=text.slice(m.index+m[0].length);
+    // In “调用 DS 和 Neon”, the verb (including any negation) governs both names.
+    const pre=text.slice(0,m.index).replace(dsLead,''),post=text.slice(m.index+m[0].length);
     const label=norm(m[1]);
     if(reject.test(pre)||/^\s*(?:不要用|禁用|不用)/.test(post)){denied.push(label);continue}
     const direct=command.test(pre);
@@ -70,6 +72,9 @@ function resolve(rows,requested,level,denied){
 }
 export function plan(spec,catalog,read=loadCatalog){
   const {host='codex',reviewModel,reviewEffort,prompt='',textReview=false,dsTask=''}=spec;
+  const timeoutSeconds=reviewBudget(spec);
+  if(!spec.reviewTask&&!dsTask&&!textReview&&!spec.directWrite&&aboutRouting(prompt))
+    return route({host,prompt:'',ds:false});
   if(textReview&&(host!=='antigravity'||spec.ds===false||excludesDS(prompt)||excludesDS(dsTask)))
     throw Error('文本通道仅供反重力主控且需授权');
   const peer=host==='codex'?'antigravity':'codex';
@@ -83,9 +88,15 @@ export function plan(spec,catalog,read=loadCatalog){
   const namedRole=new RegExp('(?:调用|使用|交给|让|指定|请|用)\\s*(?:'+role+')(?![a-z0-9_-])','i').test(prompt)&&
     !excludesPeer(prompt,host);
   const result=route({...spec,explicitPeer:named!=null||namedRole,peerNames:picked.typed?escape(picked.typed):''});
-  const review=result.tasks.find(t=>t.id==='review');
+  const review=result.tasks.find(t=>t.id==='review'||t.id==='module');
+  if(spec.directWrite!==undefined&&typeof spec.directWrite!=='boolean')throw Error('directWrite 需为布尔值');
+  if(spec.directWrite){
+    if(review?.share)throw Error('比例分工通过 Trio 保存文本，不支持同时启用原生直写');
+    if(review?.id!=='module')throw Error('直接写入需要明确的反重力模块和文件清单');
+    review.directWrite=true;
+  }
   // Re-resolve on the new list so an explicit family can pick up a new version.
-  const coldName=!rows.length&&/(?:调用|选用|切换到|改用|指定|用|我要|^)\s*(?:最新的?)?(?:hydrogen|neon|helium|carbon|claude|sonnet|opus)(?![a-z])/i.test(prompt);
+  const coldName=!rows.length&&/(?:调用|选用|切换到|改用|指定|用|我要|^)\s*(?:(?:deepseek|dsh?)\s*(?:和|与|及|还有|、|\+|and|&)\s*)?(?:最新的?)?(?:hydrogen|neon|helium|carbon|claude|sonnet|opus)(?![a-z])/i.test(prompt);
   if(online&&(review||fullId||coldName)&&!excludesPeer(prompt,host)&&(!rows.length||catalog.warning)){
     const fresh=read({agent:peer,offline:false});
     // A model removed during refresh must not silently become the default.
@@ -97,13 +108,15 @@ export function plan(spec,catalog,read=loadCatalog){
     const selection=resolve(rows,named??standard,reviewEffort??picked.effort,picked.denied);
     if(picked.label&&reviewModel!=null&&!names(rows.find(row=>row.id===selection.model)).includes(picked.label))
       throw Error('提示词与模型参数不一致，请保留用户点名的模型');
-    Object.assign(review,selection);
-    if(catalog.warning&&host==='codex')result.warning=catalog.warning;
+    Object.assign(review,selection,{timeoutSeconds});
+    if(longModule(spec,review))review.progressLimit=maxModuleSeconds;
+    if(spec.reviewTimeoutSeconds!==undefined)review.fixedTimeout=true;
+    if(catalog.warning&&host==='codex')result.warning=[result.warning,catalog.warning].filter(Boolean).join('，');
   }
   if(textReview){
     const {tasks,estimate,parallelText}=result;
     const needs=tasks.slice(0,-1).filter(t=>!parallelText||t.id!=='review').map(t=>t.id);
-    tasks.splice(-1,0,{id:'text',owner:'deepseek',title:'DS 文本复核',needs,brief:dsTask});
+    tasks.splice(-1,0,{id:'text',owner:'deepseek',title:'DS 文本复核',needs,brief:dsTask,timeoutSeconds:textBudget(spec)});
     estimate.inputMin+=Math.ceil((dsTask||prompt).length/4)+1;estimate.inputMax+=(dsTask||prompt).length*2+2000;
     estimate.outputMin+=128;estimate.outputMax+=6000;
     tasks.at(-1).needs.push('text');

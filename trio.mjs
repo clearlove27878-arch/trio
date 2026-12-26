@@ -1,14 +1,46 @@
 import {Core} from './core.mjs';
+import {readArtifact} from './module-files.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {installation} from './adapters.mjs';
+import {installation,codexConsent} from './adapters.mjs';
 import {loadCatalog} from './planner/catalog.mjs';
 import {plan} from './planner/models.mjs';
 
 const [op='list',id,extra,value,version]=process.argv.slice(2);
+// Opt in only on operations where the final argument cannot be user-supplied text.
+const format=['create','start'].includes(op)?id:
+  ['show','next','follow','run','revise','receive-review'].includes(op)?extra:
+  op==='done'&&extra==='accept'?version:undefined;
+function compactModule(room){
+  const {id,phase,rev,host,dispatch,awaitingReview,awaitingMcp,panel}=room;
+  const tasks=room.tasks.map(t=>{
+    if(t.id!=='module')return t;
+    const {turns,brief,feedback,changes,artifacts,outputRoot,reused,edited,result,...step}=t;
+    step.completedTurns=turns?.filter(x=>x.status==='success').length??0;
+    // A revision still carries the previous inventory until it is delivered.
+    // Never echo that inventory as current or truncate a text result or error.
+    if(t.state==='done'&&t.owner!==host&&artifacts?.length&&outputRoot){
+      if(op!=='done')Object.assign(step,{outputRoot,artifacts,reused,edited});
+      step.result=result?.split('\n',1)[0];
+    }else if(result)step.result=result;
+    return step;
+  });
+  return {id,phase,rev,host,tasks,dispatch,awaitingReview,awaitingMcp,panel};
+}
+function output(room){
+  if(!room?.tasks?.some(t=>t.id==='module'))return room;
+  if(format==='--compact')return compactModule(room);
+  if(format!=='--brief')return room;
+  const {events,attempts,estimate,...summary}=room;
+  return {...summary,lastEvent:events?.at(-1),tasks:room.tasks.map(t=>{
+    if(t.id!=='module')return t;
+    const {turns,...step}=t;
+    return {...step,completedTurns:turns?.filter(x=>x.status==='success').length??0};
+  })};
+}
 const file=path.join(import.meta.dirname,'.local',process.env.TRIO_TEST_UI==='1'?'isolated-ui-test.db':'trio.db');
 let core;
 const read=()=>JSON.parse(fs.readFileSync(0,'utf8').replace(/^\uFEFF/,''));
@@ -48,8 +80,9 @@ function mainOnly(r){
 }
 async function dispatch(id,waitMs){
   const r=core.read(id),t=r.tasks.find(x=>x.state!=='done');
-  if(r.host==='antigravity'&&t?.id==='review'&&t.owner==='codex'&&t.state==='ready'){
-    const request=core.nativeReview(id);
+  if(r.host==='antigravity'&&['review','module'].includes(t?.id)&&t.owner==='codex'&&t.state==='ready'){
+    const request=await core.scheduledNative(id);
+    if(!request.dispatch)return request;
     // A short-lived terminal cannot own the background process. Leave the
     // independent step ready for foreground run if the desktop is unavailable.
     if(request.tasks.some(x=>x.owner==='deepseek'&&!x.needs.length&&x.state==='ready')&&
@@ -78,6 +111,7 @@ async function command(){
   }
   if(op==='preview'){
     const spec=read();
+    if((spec.host??'codex')==='codex'&&!codexConsent(spec.thread??process.env.CODEX_THREAD_ID))spec.ds=false;
     return plan(spec,loadCatalog({offline:true,agent:spec.host==='antigravity'?'codex':'antigravity'}));
   }
   if(op==='open')return openPanel();
@@ -101,11 +135,12 @@ async function command(){
     if(op==='start')mainOnly({host:spec.host??'codex',thread:spec.thread??process.env.CODEX_THREAD_ID});
     const room=core.create(spec);
     if(op==='create')return core.view(room);
-    const panel=await openPanel();
+    const panel=spec.openPanel===true?await openPanel():{opened:false};
     return {...await dispatch(room.id,120000),panel};
   }
   const r=core.read(id);
   if(op==='show')return core.view(r);
+  if(op==='artifact')return readArtifact(r,core.store,extra,value);
   if(op==='desktop-read'){
     if(r.archived||!extra||process.env.TRIO_TEST_UI==='1')throw Error('并行请求不可用');
     await core.receiveTicket(id,extra);
@@ -113,19 +148,32 @@ async function command(){
   }
   // Like poll, this can only reconcile an existing call. It never retries or grants.
   if(op==='recover-text'&&!r.archived)return core.view(await core.recoverText(id));
-  if(['run','follow','note','approve-plan','done','attach','retry','archive','receive-review','recover','alongside'].includes(op))mainOnly(r);
+  if(['run','follow','next','revise','note','approve-plan','done','attach','retry','archive','receive-review','recover','recover-review','alongside','fallback','receive-mcp'].includes(op))mainOnly(r);
   if(op==='archive')return core.view(core.change(id,s=>{if(s.tasks.some(t=>t.call)||s.events.length>2)throw Error('仅归档未执行的草稿');s.archived=true}));
   if(r.archived)throw Error('已归档');
+  if(op==='fallback')return core.fallback(id,extra);
+  if(op==='receive-mcp')return core.view(core.receiveMcp(id,extra,read()));
   if(op==='alongside'){
     if(r.host!=='antigravity'||!/^trio_[a-f0-9-]{36}$/.test(extra))throw Error('需由原生评审发起');
     return core.view(await core.alongside(id,extra,{waitMs:value==='120000'?120000:0}));
+  }
+  if(op==='revise')return core.view(core.command(id,op,read()));
+  if(op==='next'){
+    const task=r.tasks.find(t=>t.state!=='done');
+    if(task?.id!=='module'||task.owner===r.host||task.call||task.state!=='ready')throw Error('没有待执行的对端模块轮次');
+    if(r.host==='antigravity')return dispatch(id,0);
+    return core.view(await core.step(id,'module'));
   }
   if(op==='retry')return core.view(core.command(id,op));
   if(op==='note')return core.view(core.command(id,op,read()));
   if(op==='run'||op==='follow')return dispatch(id,op==='follow'?120000:0);
   if(op==='receive-review')return core.view(core.receiveReview(id,read()));
+  if(op==='recover-review')return core.view(core.recoverReview(id));
+  if(op==='recover'&&r.tasks.some(t=>t.id==='module'&&t.native))throw Error('请在原反重力主会话用 receive-review 交回原始回执，不要重新派发');
+  if(op==='recover'&&r.tasks.some(t=>t.id==='module'&&t.call))return core.view(core.recoverReview(id));
   if(op==='recover'&&r.tasks.some(t=>t.id==='text'&&t.call))return core.view(await core.recoverText(id));
   if(op==='recover'&&r.tasks.some(t=>t.id==='build'&&t.call))return core.view(await core.recover(id));
+  if(op==='recover'&&r.tasks.some(t=>['review','module'].includes(t.id)&&t.call&&t.worker))return core.view(core.recoverReview(id));
   if(op==='recover')return core.view(core.change(id,(s,t)=>{
     if(t?.id!=='review'||t.job||t.native||t.state!=='unknown'||!s.events.at(-1)?.msg.startsWith('桥接无法启动 · '))throw Error('无可确认启动失败的审阅，禁止重派');
     t.call=null;t.state='failed';t.result='审阅桥接进程未启动';s.updated=new Date().toISOString();
@@ -141,4 +189,4 @@ async function command(){
   if(op==='stop'&&next.tasks.some(t=>t.state==='stopping'&&t.job))return core.view(await core.poll(id));
   return core.view(next);
 }
-try{console.log(JSON.stringify(await command()))}catch(e){console.log(JSON.stringify({error:e.message}));process.exitCode=1}finally{core?.close()}
+try{console.log(JSON.stringify(output(await command())))}catch(e){console.log(JSON.stringify({error:e.message}));process.exitCode=1}finally{core?.close()}

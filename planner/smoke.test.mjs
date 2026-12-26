@@ -13,8 +13,10 @@ function offline(args,spec){
   return JSON.parse(p.stdout);
 }
 test('离线预演在禁止写入与启动子进程时仍能完成',()=>{
-  const p=offline(['preview'],{prompt:'只用 DS 复核架构'});
-  assert.deepEqual(p.tasks.map(t=>t.owner),['deepseek','codex']);
+  const off=offline(['preview'],{prompt:'只用 DS 复核架构'});
+  assert.deepEqual(off.tasks.map(t=>t.owner),['codex']);
+  const p=offline(['preview'],{host:'antigravity',prompt:'只用 DS 复核架构'});
+  assert.deepEqual(p.tasks.map(t=>t.owner),['deepseek','antigravity']);
   assert.equal(p.tasks[0].planOnly,true);
   assert.ok(p.estimate.inputMin>0);
   assert.deepEqual(offline(['preview'],{prompt:'什么是闭包？'}).tasks.map(t=>t.id),['accept']);

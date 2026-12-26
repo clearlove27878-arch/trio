@@ -43,6 +43,7 @@ public partial class TrioPanel:UserControl {
   State JobState(D t){
     if(t==null)return new State("未分配","idle");
     switch(Str(t,"state")){
+      case "queued":return new State("等待调度","wait");
       case "done":return new State("已完成","done");
       case "failed":return new State("失败","failed");
       case "unknown":return new State("待核对","failed");
@@ -67,6 +68,7 @@ public partial class TrioPanel:UserControl {
   }
   string Work(D t){
     if(t==null)return "未分配任务";
+    if(Str(t,"state")=="queued")return "桥接空闲后自动执行";
     if(Str(t,"id")=="review"&&Str(t,"owner")==Host)return "主控审阅";
     if(Str(t,"state")!="done"){
       if(Yes(t,"planOnly"))return "只读分析";
@@ -88,6 +90,7 @@ public partial class TrioPanel:UserControl {
     if(room==null)return new State("待命","idle");
     if(Done)return new State("已验收","done");
     if(Stopping)return new State("终止中","wait");
+    if(Str(active,"state")=="queued")return JobState(active);
     if(tasks.Count(Live)>1)return new State("并行中","work");
     if(IsRunning)return new State("协作中","work");
     return JobState(active);
@@ -196,6 +199,7 @@ public partial class TrioPanel:UserControl {
     int finished=tasks.Count(t=>Str(t,"state")=="done"),count=tasks.Count(Live);
     var title=Done?"任务已验收":Stopping?"等待 DS 终止":count>1?"两项任务并行中":
       tasks.Any(t=>Str(t,"state")=="unknown")?"待核对原调用":
+      Str(active,"state")=="queued"?Agent(Str(active,"owner"))+" · 等待调度":
       count==1?Agent(Str(active,"owner"))+" · "+Work(active):
       Str(active,"state")=="running"?JobState(active).Label:
       Str(active,"state")=="ready"&&Str(active,"owner")!=DS?Str(active,"title"):Phase;
@@ -306,6 +310,10 @@ public partial class TrioPanel:UserControl {
         var t=item;
         string label=Agent(Str(t,"owner"))+" · "+Str(t,"title");
         string preview=Str(t,"result");if(preview=="")preview=JobState(t).Label;
+        if(HasDelivery(t)){
+          var files=Rows(t,"artifacts");
+          preview=Str(files[0],"path")+(files.Length>1?" 等 "+files.Length+" 个文件":"");
+        }
         var lines=new StackPanel();
         lines.Children.Add(Text(label,14,Ink,true));lines.Children.Add(Text(focused?preview:preview.Replace('\n',' '),focused?15:14,Sub,false,focused));
         var content=Cols(Inset(Icon("doc",20,Blue),0,0,10),Flex(lines),Icon("right",16));

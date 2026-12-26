@@ -53,7 +53,7 @@ function Invoke-TrioClick([string]$name){
  if(!$b -or !$b.IsEnabled -or $b.ActualHeight -le 0){throw "Missing or disabled button $name"}
  $b.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
  $timer=[Diagnostics.Stopwatch]::StartNew()
- while((Get-TrioValue 'writing') -or (Get-TrioValue 'reading')){
+ while((Get-TrioValue 'writing') -or (Get-TrioValue 'reading') -or (Get-TrioValue 'loadingFile')){
    [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::Background)
    Start-Sleep -Milliseconds 20
    if($timer.ElapsedMilliseconds -gt 7000){throw "No response to $name"}
@@ -70,7 +70,7 @@ $type.GetMethod('Draw',$flags).Invoke($p,@($data))
 if($env:TRIO_CASE -eq 'consent'){
  Save-TrioCheck 'ask'
  $check=Find-TrioId $p 'keep'
- if(!$check -or $check.IsChecked){throw 'Missing or preselected project grant'}
+ if($check){throw 'Codex must not expose a persistent project grant'}
  Invoke-TrioClick 'allow'
  if((Read-TrioData).room.grant -ne 'once'){throw 'Consent not saved'}
  $type.GetMethod('Draw',$flags).Invoke($p,@($data))
@@ -85,6 +85,7 @@ if($env:TRIO_CASE -eq 'consent'){
  $type.GetMethod('Draw',$flags).Invoke($p,@($data))
  if(Get-TrioValue 'dim'){throw 'Duplicate question'}
  Invoke-TrioClick 'grant'
+ if(!(Find-TrioId $p 'keep') -or (Find-TrioId $p 'keep').IsChecked){throw 'Missing or preselected project grant'}
  (Find-TrioId $p 'keep').IsChecked=$true
  Invoke-TrioClick 'allow'
  if(!(Read-TrioData).room.remember){throw 'Project grant unavailable'}
@@ -93,10 +94,10 @@ if($env:TRIO_CASE -eq 'consent'){
  if((Read-TrioData).room.remember){throw 'Project grant not removed'}
  Invoke-TrioClick 'grant'
  Invoke-TrioClick 'stop'
- if((Read-TrioData).room.tasks[0].owner -ne 'codex'){throw 'Stop failed'}
+ if((Read-TrioData).room.tasks[0].owner -ne 'antigravity'){throw 'Stop failed'}
  Invoke-TrioClick 'grant'
  Invoke-TrioClick 'reauthorize'
- Invoke-TrioClick 'node-codex'
+ Invoke-TrioClick 'node-antigravity'
  Invoke-TrioClick 'step-build'
  Invoke-TrioClick 'assign-build'
  Invoke-TrioClick 'confirm-assign'
@@ -113,12 +114,52 @@ if($env:TRIO_CASE -eq 'consent'){
  Invoke-TrioClick 'rooms'
  if([Object]::ReferenceEquals($originalPicker,(Get-TrioValue 'dim'))){throw 'Stale task picker after revision change'}
  Invoke-TrioClick ('room-'+$env:TRIO_OTHER)
- if((Get-TrioValue 'room').host -ne 'antigravity'){throw 'Wrong host'}
- Save-TrioCheck 'reverse'
- Invoke-TrioClick 'node-antigravity'
+ if((Get-TrioValue 'room').host -ne 'codex'){throw 'Wrong host'}
+ Save-TrioCheck 'switched'
+ Invoke-TrioClick 'node-codex'
  Invoke-TrioClick 'dismiss'
  Invoke-TrioClick 'back'
  if(!$script:back){throw 'Back callback failed'}
+}elseif($env:TRIO_CASE -eq 'picker-limit'){
+ if((Get-TrioValue 'rooms').Length -ne 50){throw 'Picker is not limited to 50 tasks'}
+ Invoke-TrioClick 'rooms'
+ if(!(Find-TrioId $p ('room-'+$env:TRIO_ROOM))){throw 'Old pinned card missing'}
+ Invoke-TrioClick ('room-'+$env:TRIO_OTHER)
+ if((Get-TrioValue 'room').id -ne $env:TRIO_OTHER){throw 'Could not switch to latest card'}
+ Invoke-TrioClick 'rooms'
+ if(Find-TrioId $p ('room-'+$env:TRIO_ROOM)){throw 'Old card stayed pinned after switching'}
+ Invoke-TrioClick 'dismiss'
+}elseif($env:TRIO_CASE -eq 'queue'){
+ if((Get-TrioValue 'room').phase -ne '等待调度'){throw 'Wrong queue phase'}
+ if($type.GetMethod('Status',$flags).Invoke($p,@()).Label -ne '等待调度'){throw 'Not showing queue'}
+ if($type.GetProperty('IsRunning',$flags).GetValue($p,$null)){throw 'Queued agent shown as working'}
+ Save-TrioCheck 'queue'
+ Invoke-TrioClick 'node-antigravity'
+ Invoke-TrioClick 'step-review'
+ Save-TrioCheck 'queue-detail'
+ Invoke-TrioClick 'cancel-wait'
+ if((Read-TrioData).room.tasks[0].owner -ne 'codex'){throw 'Queue not cancelled'}
+}elseif($env:TRIO_CASE -eq 'module'){
+ if(Get-TrioValue 'dim'){throw 'Unexpected dialog'}
+ Invoke-TrioClick 'node-antigravity'
+ Invoke-TrioClick 'step-module'
+ if(!(Find-TrioId $p 'module-session')){throw 'Module session missing'}
+ Invoke-TrioClick 'scope'
+ Invoke-TrioClick 'dismiss'
+ Invoke-TrioClick 'tab-2'
+}elseif($env:TRIO_CASE -eq 'delivery'){
+ Invoke-TrioClick 'tab-2'
+ Invoke-TrioClick 'result-0'
+ if(!(Find-TrioId $p 'artifact-1')){throw 'Missing second delivery'}
+ Save-TrioCheck 'artifact-list'
+ Invoke-TrioClick 'artifact-0'
+ $preview=Find-TrioId $p 'artifact-preview'
+ if(!$preview -or !$preview.IsReadOnly -or $preview.Text -ne '已验证的新版本'){throw 'Wrong file preview'}
+ if(!(Find-TrioId $p 'file-locate')){throw 'Missing Explorer button'}
+ Save-TrioCheck 'artifact-preview'
+ Invoke-TrioClick 'file-back'
+ Invoke-TrioClick 'artifact-1'
+ if((Find-TrioId $p 'artifact-preview').Text -ne '沿用上一版'){throw 'Wrong reused file'}
 }elseif($env:TRIO_CASE -eq 'dual'){
  if(Find-TrioId $p 'back'){throw 'Independent board must not toggle the monitor'}
  Sync-TrioLayout
@@ -211,6 +252,16 @@ test('原生 WPF 授权按钮 → 独立数据库 → 调度器自动续跑一�
  try{await exercise('consent',r.id)}finally{if(c.read(r.id).grant==='ask')c.command(r.id,'stop');await run}
  assert.equal(starts,1);assert.equal(c.read(r.id).tasks[0].state,'planned');
 });
+test('原生任务切换列表保留旧选中项，切换后恢复最近 50 条',async t=>{
+ const c=fixture(t),ids=[];
+ for(let i=0;i<65;i++){
+   const {id}=c.create({...spec,host:i%2?'antigravity':'codex',files:[],prompt:'你好',title:'任务 '+i,ds:false});
+   c.command(id,'done',{task:'accept',note:'离线测试'});
+   ids.push(id);
+ }
+ await exercise('picker-limit',ids[0],ids.at(-1));
+ assert.equal(c.list().length,65);
+});
 test('分工时即可拒绝后续的 DS 工作，保留前置评审',async t=>{
  const c=fixture(t);
  const r=c.create({...spec,prompt:'先复核需求，使用 DS 编写脚本'});
@@ -219,10 +270,43 @@ test('分工时即可拒绝后续的 DS 工作，保留前置评审',async t=>{
 });
 test('蜂巢面板切换主控与任务，授权、停止和改派使用真实 CLI',async t=>{
  const c=fixture(t);
- const r=c.create(spec),other=c.create({...spec,prompt:'请复核模型设定',host:'antigravity',ds:false,files:[]});
+ const r=c.create({...spec,host:'antigravity'}),other=c.create({...spec,prompt:'请复核模型设定',host:'codex',ds:false,files:[]});
  await exercise('lifecycle',r.id,other.id);
  assert.equal(c.read(r.id).grant,'auto');assert.equal(c.defaultGrant(r),false);
  assert.equal(c.read(other.id).rev,1);
+});
+test('排队显示等待调度，不能点亮执行中，任务详情允许取消排队',async t=>{
+ const c=fixture(t);
+ const {id}=c.create({...spec,prompt:'请 Neon 只读核对',reviewTask:'只读核对',files:[],ds:false});
+ c.claim(id,false,'review',false,{busy:true});
+ await exercise('queue',id);
+ assert.equal(c.read(id).tasks[0].call,undefined);
+});
+test('反重力模块可查看续接状态、目标文件和产出，不弹出授权',async t=>{
+ const c=fixture(t);
+ const {id}=c.create({...spec,prompt:'请反重力两轮交付简单模块，生成文件',ds:false});
+ const call=c.claim(id).tasks[0].call;
+ const r=c.settle(id,call,{status:'success',conversation:'27a64718-4319-48d9-9ca4-07327773106e',reply:'准备交付',resumed:false,directWrite:false});
+ assert.equal(r.tasks[0].round,2);
+ await exercise('module',id);
+});
+test('交回结果按回执列出文件，预览最新暂存副本和未改文件',async t=>{
+ const c=fixture(t),workspace=fs.mkdtempSync(path.join(home,'.local','ui-delivery-'));
+ const staged=[];
+ t.after(()=>{for(const root of [workspace,...staged])fs.rmSync(root,{recursive:true,force:true})});
+ const files=['项目/验收说明.md','核对结果.csv'];
+ const {id}=c.create({...spec,workspace,files,prompt:'90%给反重力，生成模块文件',ds:false});
+ const deliver=(rows,resumed=false)=>c.settle(id,c.claim(id).tasks[0].call,{status:'success',conversation:'27a64718-4319-48d9-9ca4-07327773106e',
+   reply:JSON.stringify({files:rows.map((row,i)=>({path:files[i],...row}))}),resumed,directWrite:false});
+ const first=deliver([{content:'旧版本'},{content:'沿用上一版'}]);
+ assert.equal(first.tasks[0].state,'done');
+ c.command(id,'revise',{note:'只改验收说明'});
+ const second=deliver([{content:'已验证的新版本'},{unchanged:true}],true);
+ const root=second.tasks[0].outputRoot;
+ assert.equal(path.dirname(root),path.join(home,'.local'));
+ assert.ok(path.basename(root).startsWith('delivery-'+id+'-'));staged.push(root);
+ await exercise('delivery',id);
+ assert.equal(fs.readFileSync(path.join(workspace,files[0]),'utf8'),'旧版本');
 });
 test('蜂巢子代理、时间线、产出、短屏滚动，运行中禁止改派',async t=>{
  const c=fixture(t);

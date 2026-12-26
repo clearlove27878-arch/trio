@@ -48,6 +48,48 @@ test('未提供的模型、禁用、歧义、缺档位和错误参数不会静�
   assert.equal(get('介绍 carbon emissions 的概念').id,'accept');
   assert.equal(get('测试输入：“用 Hydrogen 审查”').id,'accept');
 });
+test('不写 Trio 前缀，组合点名顺序、档位、独立或串行均生效',()=>{
+  for(const [prompt,model] of [
+    ['我要调用ds和neon','gemini-4-neon-high'],
+    ['让 DS 和 Neon 简单核算','gemini-4-neon-high'],
+    ['调用 Neon 和 DS 复核','gemini-4-neon-high'],
+    ['使用 DeepSeek 与 Hydrogen 做分析','gemini-4-hydrogen-high'],
+    ['请调用 DS + Neon Low 核对','gemini-4-neon-low'],
+    ['DS、Helium 分别检查','gemini-helium-high'],
+    ['只用DS和Neon核算','gemini-4-neon-high'],
+    ['Neon+DS 计算增长率','gemini-4-neon-high']
+  ]){
+    const tasks=plan({prompt,difficulty:'easy',ds:true},catalog).tasks;
+    assert.deepEqual(tasks.map(t=>t.owner),['antigravity','deepseek','codex'],prompt);
+    assert.equal(tasks[0].model,model,prompt);
+    assert.equal(tasks[1].model,'deepseek-flash');
+    assert.equal(tasks[1].planOnly,true);assert.deepEqual(tasks[1].needs,[]);
+  }
+  const serial=plan({prompt:'调用 DS 和 Neon，先核对再编写脚本',files:['a.js']},catalog);
+  assert.deepEqual(serial.tasks[1].needs,['review']);
+  const reverse=plan({host:'antigravity',prompt:'调用 DS 和 Astra 复核'},catalog);
+  assert.deepEqual(reverse.tasks.map(t=>t.owner),['codex','deepseek','antigravity']);
+  assert.equal(reverse.tasks[0].model,'gpt-6.3-astra');
+});
+test('单独点名和纯咨询不额外派发，默认入口不授予 DS 权限',t=>{
+  for(const prompt of ['调用DS复核','使用 DeepSeek 计算 2+2','请用 DSH 给出公式']){
+    const p=plan({prompt,ds:true},catalog);
+    assert.deepEqual(p.tasks.map(t=>t.owner),['deepseek','codex']);
+    assert.equal(p.tasks[0].planOnly,true);
+  }
+  assert.deepEqual(plan({prompt:'调用Neon核算'},catalog).tasks.map(t=>t.owner),['antigravity','codex']);
+  for(const prompt of ['如何调用 DS 和 Neon？','比如说我要调用ds和neon','不要调用 DS 和 Neon',
+    '“调用 DS 和 Neon”是什么意思？','我想把调用 DS 和 Neon 默认改为 Trio',
+    '把trio设置为默认调用，比如说我要调用ds和neon。默认用trio调用']){
+    assert.deepEqual(plan({prompt},catalog).tasks.map(t=>t.owner),['codex'],prompt);
+  }
+  const c=new Core(':memory:',{catalog,codexConsent:()=>false});
+  t.after(()=>c.close());
+  const r=c.create({thread:'test-default',workspace:import.meta.dirname,prompt:'调用 DS 和 Neon 做一次简单核算'});
+  assert.equal(r.grant,'off');assert.equal(r.tasks[0].model,'gemini-4-neon-high');
+  assert.ok(!r.tasks.some(t=>t.owner==='deepseek'));
+  assert.throws(()=>c.command(r.id,'allow'));
+});
 test('模型分行派发仍共用一卡，点名模型不授予 DS 权限',()=>{
   const tasks=plan({prompt:'Hydrogen：核算增幅，DS：给公式'},catalog).tasks;
   assert.deepEqual(tasks.map(t=>t.owner),['antigravity','deepseek','codex']);
@@ -61,10 +103,11 @@ test('正向桥接拿到指定 ID，反向交接固定 Codex 模型和 High，�
     async ds(...args){calls.push(args);return {ok:true,reply:'ok'}}});t.after(()=>c.close());
   const spec={thread:'model-tests',workspace:import.meta.dirname};
   const a=c.create({...spec,prompt:'请调用 Hydrogen 核算'});
-  await c.run(a.id);assert.deepEqual(calls[0].slice(3),['gemini-4-hydrogen-high','high']);
+  await c.run(a.id);assert.deepEqual(calls[0].slice(3,6),['gemini-4-hydrogen-high','high',600]);
   for(const [prompt,id] of [['复核方案','gpt-6.3-astra'],['用 Luna 核算','gpt-6-luna'],['请用 Sol 复核','gpt-6.2-sol'],['请用 Terra 复核','gpt-6.1-terra']]){
     const b=c.create({...spec,host:'antigravity',prompt});
     const r=c.nativeReview(b.id).dispatch.arguments;assert.equal(r.model,id);assert.equal(r.reasoning_effort,'high');
+    assert.equal(r.timeout,600);
   }
   assert.throws(()=>get('复核',{host:'antigravity',reviewModel:'gpt-reserve'}));
   const d=c.create({...spec,host:'antigravity',prompt:'核对给定数据',textReview:true});

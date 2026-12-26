@@ -77,6 +77,14 @@ test('本地、只用 DS 和禁用反重力不触发清单查询，点名任务�
   const task=plan({prompt:'请用 Neon 复核'},undefined,update).tasks[0];
   assert.equal(task.model,'gemini-5-neon-high');assert.equal(calls.length,1);
 });
+test('首次无缓存时能识别 DS 后点名的模型，只刷新清单一次',t=>{
+  simulateRefresh(t);
+  const {read,calls}=scenario(t,false);
+  const p=plan({prompt:'调用 DS 和 Hydrogen 做简单计算'},undefined,read);
+  assert.deepEqual(calls,['query']);
+  assert.equal(p.tasks[0].model,'gemini-4-hydrogen-high');
+  assert.equal(p.tasks[1].owner,'deepseek');
+});
 test('清单更新时移除点名的旧模型会停止派发',t=>{
   simulateRefresh(t);
   const {read}=scenario(t);

@@ -37,6 +37,54 @@ test('看板只取当前卡与有限预览，排除已归档、失败、超长�
   assert.equal(c.panel(failed.id,'antigravity','follow').room.id,live.id);
   assert.equal(c.db.isTransaction,false);
 });
+test('切换任务最多 50 条，跨端保留选中和运行中的旧卡，完整历史不变',t=>{
+  const c=new Core(':memory:',{catalog});t.after(()=>c.close());
+  const card=(host='codex',live=false)=>{
+    const {id}=c.create({...ticket,host,prompt:'你好',files:[],ds:false});
+    // A shared stamp exercises the picker’s rowid tie-breaker.
+    c.change(id,(r,a)=>{
+      r.updated='2026-01-01T00:00:00.000Z';
+      a.state=live?'running':'done';
+      if(live)a.call=randomUUID();
+    });
+    return id;
+  };
+  const pinned=card(),old=card(),ag=card('antigravity',true),codex=card('codex',true);
+  const ids=Array.from({length:46},()=>card()).reverse();
+  assert.equal(c.panel('-').rooms.length,50);
+  ids.unshift(card());
+  assert.deepEqual(c.panel('-').rooms.map(x=>x.id),[...ids,codex,ag,old]);
+  for(let i=0;i<30;i++)ids.unshift(card());
+  const changes=()=>c.db.prepare('SELECT total_changes() AS n').get().n;
+  const snapshot=changes();
+  const data=c.panel(pinned,'antigravity','pinned');
+  assert.equal(data.room.id,pinned);
+  assert.deepEqual(data.rooms.map(x=>x.id),[...ids.slice(0,47),codex,ag,pinned]);
+  assert.ok(data.rooms.every(x=>!('order' in x)));
+  for(const [host,choice] of [['antigravity',ag],['codex',codex],['all',codex]]){
+    const follow=c.panel('-',host,'follow');
+    assert.equal(follow.room.id,choice);
+    assert.deepEqual(follow.rooms.map(x=>x.id),[...ids.slice(0,48),codex,ag]);
+    assert.ok(follow.recent.every(x=>follow.rooms.some(y=>y.id===x.id)));
+  }
+  assert.equal(changes(),snapshot);
+  assert.equal(c.list().length,81);
+  assert.equal(c.read(old).archived,undefined);
+  assert.equal(c.panel(old).room.id,old);
+});
+test('运行任务超过上限也不超出 50 条，不挤掉其他主控当前选中的任务',t=>{
+  const c=new Core(':memory:',{catalog});t.after(()=>c.close());
+  const ids=[];
+  for(let i=0;i<55;i++){
+    const {id}=c.create({...ticket,prompt:'你好',files:[],ds:false,host:i===0?'antigravity':'codex'});
+    c.change(id,(_,a)=>{a.call=randomUUID();a.state='running'});
+    ids.unshift(id);
+  }
+  const data=c.panel('-','antigravity','follow');
+  assert.equal(data.room.id,ids.at(-1));
+  assert.deepEqual(data.rooms.map(x=>x.id),[...ids.slice(0,49),ids.at(-1)]);
+  assert.ok(data.rooms.every(x=>x.live));
+});
 test('预览按 UTF-8 字节累计限额，面板读取失败后不遗留事务',t=>{
   const [c,id]=make(t);
   for(let i=0;i<8;i++){
@@ -89,7 +137,31 @@ test('提前授权仅限本任务，拒绝重复派发和同目录并发写',t=>
   const other=c.create(ticket);assert.equal(other.grant,'ask');c.command(other.id,'allow');
   assert.throws(()=>c.claim(id));assert.throws(()=>c.claim(other.id),/未结束/);
 });
-test('免询问按主控和项目持久化，拒绝优先，停止同时关闭后续免询问',async()=>{
+test('Codex 仅沿用同一对话的授权，旧项目免询问无效，撤回后旧卡也不能派发', async t=>{
+  const api=fake(),enabled=new Set();
+  const c=new Core(':memory:',Object.assign(api,{catalog,codexConsent:id=>enabled.has(id)}));
+  t.after(()=>c.close());
+  c.db.prepare('INSERT INTO grants VALUES(?,?)').run('codex',cwd);
+  const off=c.create(ticket);
+  assert.equal(off.grant,'off');
+  assert.ok(!off.tasks.some(task=>task.owner==='deepseek'));
+  assert.throws(()=>c.command(off.id,'allow'));
+  enabled.add(ticket.thread);
+  const on=c.create(ticket);
+  assert.equal(on.grant,'auto');
+  assert.throws(()=>c.command(on.id,'remember'),/对话/);
+  assert.equal(c.create({...ticket,thread:'different'}).grant,'off');
+  assert.equal(c.create({...ticket,ds:false}).grant,'off');
+  assert.equal(c.create({...ticket,prompt:'不要用 DS 写代码'}).grant,'off');
+  assert.equal((await c.run(on.id)).tasks[0].state,'planned');
+  const next=c.create(ticket);
+  assert.equal(next.grant,'auto');
+  enabled.clear();
+  assert.throws(()=>c.claim(next.id),/未授权/);
+  assert.equal(api.sent.length,2);
+});
+test('反重力免询问按主控和项目持久化，拒绝优先，停止同时关闭后续免询问',async()=>{
+  const ticket={host:'antigravity',prompt:'用 DS 编写脚本',files:['test.mjs'],workspace:cwd,thread:'test-thread-a',acceptance:['通过测试']};
   const folder=fs.mkdtempSync(path.join(os.tmpdir(),'trio-policy-')),file=path.join(folder,'state.db');
   const c=new Core(file,{catalog}),a=fake();
   const pending=c.create(ticket),approved=c.create(ticket);
@@ -101,7 +173,7 @@ test('免询问按主控和项目持久化，拒绝优先，停止同时关闭�
   try{
     const disallowed=next.create({...ticket,prompt:'不要用 DS 写代码'});
     assert.equal(disallowed.grant,'off');assert.throws(()=>next.command(disallowed.id,'remember'));
-    assert.equal(next.create({...ticket,host:'antigravity'}).grant,'ask');
+    assert.equal(next.create({...ticket,host:'codex'}).grant,'ask');
     assert.equal(next.create({...ticket,workspace:folder}).grant,'ask');
     const future=next.create({...ticket,thread:'new-thread'});
     assert.equal(future.grant,'auto');
@@ -417,6 +489,28 @@ for(const reverse of [false,true])test('同卡两项只读并发，按调用匹�
   assert.equal(done.usageMissing,0);assert.equal(done.attempts.length,1);
   assert.throws(()=>c.command(id,'approve-plan',{digest:'x'}));
   assert.equal(c.view(c.command(id,'done',{task:'accept',note:'通过'})).phase,'已验收');
+});
+test('并行评审超时后仅重试评审，保留已交回的 DS 成果和用量',async t=>{
+  const x=parallelAdapter(),[c,id]=make(t,x.api,pair);
+  c.command(id,'allow');
+  const run=c.run(id);
+  await x.ready;
+  x.review.resolve({status:'timeout'});
+  x.ds.resolve(result('plan',{finalSummary:'(b-a)/a'}));
+  const first=await run;
+  assert.deepEqual(first.tasks.slice(0,2).map(t=>t.state),['failed','done']);
+  assert.equal(first.tasks[0].failureKind,'timeout');
+  c.command(id,'retry');
+  x.api.review=async(...args)=>{
+    assert.equal(args[5],Math.min(900,first.tasks[0].timeoutSeconds*2));
+    return {status:'success',reply:'25%'};
+  };
+  const done=c.view(await c.run(id));
+  assert.equal(done.phase,'待主控验收');
+  assert.deepEqual(done.tasks.slice(0,2).map(t=>t.result),['25%','(b-a)/a']);
+  assert.equal(x.sent.filter(a=>a[0]==='deepseek_start').length,1);
+  assert.equal(done.attempts.length,1);
+  assert.deepEqual(c.read(id).usage,first.usage);
 });
 test('单卡等待一次授权，复核先结束也能继续，停用及重复 run 不重复发送',async t=>{
   const x=parallelAdapter(),[c,id]=make(t,x.api,pair);
