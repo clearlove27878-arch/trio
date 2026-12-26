@@ -60,6 +60,28 @@ internal sealed class AntigravityButton {
       new PropertyCondition(AutomationElement.ControlTypeProperty,kind),
       new OrCondition(Names.Select(x=>(System.Windows.Automation.Condition)new PropertyCondition(AutomationElement.NameProperty,x)).ToArray())));
   }
+  // No third-party meter installed. Reserve the window controls and find a
+  // free title-bar gap. Never cover a tab, search field or another button.
+  internal static Anchor FreeSlot(IntPtr host,Rect window,double scale,Rect[] occupied){
+    double edge=window.Left+185*scale;
+    double right=window.Right-162*scale;
+    var slot=new Rect(right-(ButtonWidth+7)*scale,window.Top+6*scale,ButtonWidth*scale,ButtonHeight*scale);
+    foreach(var r in occupied.Where(x=>!x.IsEmpty).OrderByDescending(x=>x.Right)){
+      if(slot.IntersectsWith(r))slot.X=r.Left-(ButtonWidth+7)*scale;
+    }
+    if(slot.Left<edge+7*scale)return null;
+    return new Anchor{Host=host,Scale=scale,TitleEdge=edge,MeterPanel=Rect.Empty,
+      Bar=new Rect(slot.Right+7*scale,slot.Y,0,slot.Height)};
+  }
+  static Anchor Independent(IntPtr host,Bounds b,double scale,AutomationElement root){
+    var controls=new[]{ControlType.Button,ControlType.TabItem,ControlType.Edit,ControlType.Text,
+      ControlType.Hyperlink,ControlType.ComboBox,ControlType.MenuItem};
+    var types=controls.Select(x=>(System.Windows.Automation.Condition)new PropertyCondition(AutomationElement.ControlTypeProperty,x));
+    var nodes=root.FindAll(TreeScope.Descendants,new AndCondition(new OrCondition(types.ToArray()),
+      new PropertyCondition(AutomationElement.IsOffscreenProperty,false)));
+    return FreeSlot(host,new Rect(b.l,b.t,b.r-b.l,b.b-b.t),scale,
+      nodes.Cast<AutomationElement>().Select(e=>e.Current.BoundingRectangle).ToArray());
+  }
   // Only inspect the monitor and the bounding boxes of its title-bar neighbours.
   static Anchor Locate(IntPtr host,bool includePopup=false){
     try{
@@ -68,7 +90,7 @@ internal sealed class AntigravityButton {
       var root=AutomationElement.FromHandle(host);
       var capsule=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,CapsuleId));
       var monitor=Named(capsule??root,ControlType.Button);
-      if(monitor==null||monitor.Current.IsOffscreen)return null;
+      if(monitor==null||monitor.Current.IsOffscreen)return Independent(host,bounds,scale,root);
       var walker=TreeWalker.ControlViewWalker;
       if(capsule==null)capsule=walker.GetParent(monitor);
       if(capsule==null)return null;
@@ -248,7 +270,7 @@ internal sealed class AntigravityButton {
   // Empty, short-lived signals only. The room, approval and original native
   // session are validated in one transaction by Node before a read can start.
   static readonly string local=Path.Combine(dir,".local");
-  static readonly string node=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"nodejs\node.exe");
+  static readonly string node=TrioPanel.NodePath();
   static readonly System.Text.RegularExpressions.Regex signal=new System.Text.RegularExpressions.Regex(
     @"\A(?:open-|read-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.wake\z");
   void CheckSignals(){
@@ -338,6 +360,7 @@ internal sealed class AntigravityButton {
       var h=p.MainWindowHandle;if(h==IntPtr.Zero)continue;
       var info=Task.Run(()=>Locate(h)).GetAwaiter().GetResult();
       if(info==null){lines.Add("monitor not visible");continue;}
+      if(info.Monitor==null){lines.Add("independent Trio button");continue;}
       lines.Add(String.Format("monitor={0}, titleRight={1}, dpi={2}, space={3}, x={4}, y={5}, invoke={6}",info.Bar,info.TitleEdge,info.Scale*96,info.Fits,info.Left,info.Top,
         info.Monitor.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty)));
       lines.Add(String.Join(",",info.Monitor.GetSupportedPatterns().Select(x=>x.ProgrammaticName)));

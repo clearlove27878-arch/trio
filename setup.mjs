@@ -4,15 +4,15 @@ import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
 
-export function setup(args,{home=os.homedir(),root=import.meta.dirname}={}){
+export function renderEntries(args,{home=os.homedir(),root=import.meta.dirname,source=root}={}){
   const [target,...flags]=args;
   if(!['codex','antigravity','both'].includes(target)||flags.some(x=>!['--apply','--sidecar'].includes(x))||
     (target==='codex'&&flags.includes('--sidecar')))
     throw Error('node setup.mjs codex|antigravity|both [--sidecar] [--apply]');
-  const apply=flags.includes('--apply'),entries=[];
+  const entries=[];
   const panel=path.join(root,'Trio.exe'),cli=path.join(root,'trio.mjs'),doc=path.join(root,'README.md');
   const gem=path.join(home,'.gemini','config');
-  const template=fs.readFileSync(path.join(root,'skills','SKILL.template.md'),'utf8');
+  const template=fs.readFileSync(path.join(source,'skills','SKILL.template.md'),'utf8');
   const hosts=target==='both'?['codex','antigravity']:[target];
   for(const host of hosts){
     const codex=host==='codex';
@@ -31,6 +31,12 @@ export function setup(args,{home=os.homedir(),root=import.meta.dirname}={}){
   if(flags.includes('--sidecar'))entries.push({file:path.join(gem,'sidecars','trio-monitor','sidecar.json'),
     body:JSON.stringify({command:panel,args:['--antigravity-button'],display_name:'Trio',
       description:'Show the Trio board next to the Antigravity usage monitor.',has_web_ui:false},null,2)+'\n'});
+  return entries;
+}
+export function setup(args,options={}){
+  const root=options.root??import.meta.dirname;
+  const entries=renderEntries(args,options);
+  const apply=args.includes('--apply');
   // Check every target before writing any file. Existing customizations are never overwritten.
   for(const entry of entries){
     const st=fs.lstatSync(entry.file,{throwIfNoEntry:false});
@@ -38,7 +44,7 @@ export function setup(args,{home=os.homedir(),root=import.meta.dirname}={}){
   }
   if(apply){
     if(entries.some(e=>e.status==='conflict'))throw Error('已有不同的技能或启动配置，未写入。请先运行不带 --apply 的预览。');
-    if(![panel,cli,doc].every(f=>fs.existsSync(f)))throw Error('请先在完整源码目录中构建 Trio.exe');
+    if(!['Trio.exe','trio.mjs','README.md'].every(f=>fs.existsSync(path.join(root,f))))throw Error('请先在完整源码目录中构建 Trio.exe');
     for(const entry of entries.filter(e=>e.status==='new')){
       fs.mkdirSync(path.dirname(entry.file),{recursive:true});
       fs.writeFileSync(entry.file,entry.body,{flag:'wx'});

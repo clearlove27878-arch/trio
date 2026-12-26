@@ -19,3 +19,14 @@ node_modules/
 .codex/
 .gemini/
 交接记录/
+trio-qa-*/
+*.dpapi
+node.path
+*.bak
+.venv/
+components/**/secrets/
+components/**/state/
+components/**/home/
+components/**/.sessions/
+components/**/settings.json
+components/**/launch.json

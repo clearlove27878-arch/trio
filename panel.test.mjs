@@ -81,6 +81,13 @@ if($env:TRIO_CASE -eq 'consent'){
  $after=(Read-TrioData).room
  if($after.grant -ne 'off' -or $after.tasks[0].owner -ne 'antigravity' -or $after.tasks[1].owner -ne 'codex'){throw 'Decline affected unrelated review'}
 }elseif($env:TRIO_CASE -eq 'lifecycle'){
+ $free=$asm.GetType('AntigravityButton').GetMethod('FreeSlot',$stat)
+ $bounds=[Windows.Rect]::new(0,0,1200,800)
+ $blocked=[Windows.Rect[]]@([Windows.Rect]::new(930,0,110,40))
+ $anchor=$free.Invoke($null,[object[]]@([IntPtr]::Zero,$bounds,[double]1,$blocked))
+ if(!$anchor -or $anchor.Left+64 -gt 930 -or !$anchor.Fits){throw 'Independent launcher overlaps a control'}
+ $full=[Windows.Rect[]]@([Windows.Rect]::new(0,0,1200,42))
+ if($free.Invoke($null,[object[]]@([IntPtr]::Zero,$bounds,[double]1,$full))){throw 'No title bar space'}
  Invoke-TrioClick 'dismiss'
  $type.GetMethod('Draw',$flags).Invoke($p,@($data))
  if(Get-TrioValue 'dim'){throw 'Duplicate question'}

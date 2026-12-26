@@ -6,32 +6,68 @@
 | --- | --- |
 | ![模拟的 Codex 双分支任务](docs/codex.png) | ![模拟的反重力双分支任务](docs/antigravity.png) |
 
-## 快速开始
+## 独立安装
 
-在 Windows x64 上使用 Node.js 24、Windows PowerShell 5.1 和 .NET Framework 4.8。进入仓库根目录即可构建和运行离线测试。下列命令无需安装 npm 依赖，不派发模型任务。上图来自离线 WPF 测试。
+需要 Windows x64、Node.js 24 或更高版本、64 位 Python 3.11 或更高版本、Windows PowerShell 5.1 和 .NET Framework 4.8。下载源码 ZIP 后解压，在项目根目录打开 PowerShell。默认预览只读，确认路径后再安装。
+
+```powershell
+.\install.ps1
+.\install.ps1 -Apply
+.\install.ps1 -Verify
+```
+
+安装器按当前用户编译 Trio 和 CodexMonitor，创建隔离的 Python 环境，安装两个技能、反重力按钮、双向桥接及两个 DeepSeek 服务。全程不下载 npm 或 pip 依赖，不调用模型，不读取或导入其他用户的密钥。安装后的程序可脱离解压目录运行。
+
+安装完成后重启已打开的客户端，按需启动面板。下面的命令可分别执行。
+
+```powershell
+$root = Join-Path $HOME 'AppData\Local\TrioDesktop'
+& "$root\Trio\Trio.exe"
+& "$root\CodexMonitor\CodexMonitor.exe"
+node --no-warnings "$root\Trio\trio.mjs" doctor
+```
+
+安装器不会自动打开窗口、创建登录启动项或启用付费调用。CodexMonitor 支持用户自选随 Codex 启动，可在安装目录的 `CodexMonitor` 下运行 `.\codex-start.ps1 -Mode Enable`。该可选项适用于已打包的 Codex 桌面应用。反重力用量插件由第三方提供，没安装时 Trio 会寻找标题栏空位，空间不足时请直接打开独立看板。
+
+### 连接自己的模型
+
+| 要使用的功能 | 用户需要准备的内容 |
+| --- | --- |
+| 看板、任务记录、离线测试 | 上述 Windows 环境即可 |
+| Codex 与反重力双向协作、多轮文件交付 | 分别安装并登录 Codex 和 Antigravity，确保 `codex.exe` 和 `agy.exe` 可用。首次预演前执行 `node --no-warnings "$root\Trio\trio.mjs" models refresh` 取得模型目录，Codex 端读取自己的模型缓存 |
+| 反重力端 DeepSeek 纯文本复核 | 自己的 DeepSeek API 密钥，无需安装 DSH 客户端 |
+| DeepSeek 计划和文件交付 | 自己的 DeepSeek API 密钥、官方 DeepSeek Harness 的 `dsh.cmd`，并登记用户明确授权的项目 |
+
+安装器搜索常用位置和 PATH。指定路径可用 `-Python`、`-Node`、`-Codex`、`-Antigravity`、`-Dsh`，参数均为对应可执行文件的绝对路径。后装客户端后再运行一次 `-Apply`。安装器会校验 DSH 启动脚本和实际入口，残留的空壳启动脚本不会被当作可用客户端。
+
+仅需要 DeepSeek 时，在自己的本地终端运行下列命令。密钥由隐藏输入读取，使用当前 Windows 用户的 DPAPI 保存。注册时将路径换成获准的精确项目目录。不得把密钥写到仓库、命令参数或聊天中。
+
+```powershell
+$admin = Join-Path $HOME 'Documents\Codex\tools\deepseek-bridge\admin.mjs'
+node $admin credential set
+node $admin credential status
+node $admin register 'D:\Projects\Example'
+```
+
+最后一条仅用于受限文件任务。纯文本服务默认复用本机加密凭据。没有授权时 DS 保持关闭。仅启动 Trio、询问模型或遇到额度限制都不代表授权。服务会分别检查原主会话、项目范围和写入许可。
+
+### 配置、升级与自检
+
+- `-Verify` 会核对安装清单、两个客户端的五个 MCP 注册、工具握手、桥接锁、任务库和面板。输出的 `verified` 代表本地安装通过。`readiness` 单列客户端、凭据文件、已登记项目数和第三方插件的检测结果，登录状态须在各自客户端确认。
+- 安装器按名称合并 `.codex/config.toml`、`.gemini/config/mcp_config.json` 及 `.gemini/config/hooks.json`，保留无关配置，并向全局规则追加带标记的 Trio 入口。新版可重复运行 `-Apply`。同名自定义服务、已修改的托管文件或不同的旧版环境会触发保护，先核对冲突再处理，不要直接删除旧目录。
+- 已自行部署旧版桥接的用户可以保持原目录，执行 `npm.cmd run build`，再用 `node setup.mjs both --sidecar` 预览技能安装，确认后加 `--apply`。这条兼容路径只生成技能和按钮配置。
+- 已安装的命令行入口位于 `$HOME\AppData\Local\TrioDesktop\Trio`。后续示例中的相对命令应在这个目录下执行，以免误用解压目录里的另一份任务库。
+
+### 开发者离线验证
+
+在源码目录执行下列命令。独立安装测试会创建临时用户目录、构建两个程序，模拟客户端和两轮交付，测试完自动移除临时安装。测试不验证真实账户及云端服务。
 
 ```powershell
 npm.cmd run build
 npm.cmd test
 npm.cmd run test:panel
-'{"host":"antigravity","prompt":"只用 DS 计算 150 的 12%，只回复数字。","files":[],"textReview":true}' | node --no-warnings trio.mjs preview
-.\Trio.exe
+npm.cmd run test:standalone
 ```
-
-预演只显示拟分配的步骤，首次打开看板时任务列表为空。实际派发依赖本机已配置的桥接程序和账号。仓库包含看板、调度、桥接适配器、技能模板和测试。CodexMonitor、反重力用量插件、各模型客户端、桥接服务与登录凭据由本机单独提供。
-
-### 连接主会话
-
-先运行 `node setup.mjs both --sidecar` 查看计划。确认安装位置后执行 `node setup.mjs both --sidecar --apply`。也可将 `both` 换成 `codex` 或 `antigravity`，仅安装 Codex 时去掉 `--sidecar`。脚本会按当前目录生成技能和可选的反重力启动配置。若任一目标已存在且内容不同，会拒绝整批写入。保留已有自定义配置，手动核对路径后再合并。
-
-运行 `node --no-warnings trio.mjs doctor` 检查安装。缺少某个集成会使完整自检返回 `ok=false`，仍可构建、运行离线测试和打开独立看板。
-
-| 功能 | 本机依赖 |
-| --- | --- |
-| Codex 与反重力相互评审 | 用户目录下的 `Documents/Codex/tools/antigravity-bridge`、`.gemini/config/codex-bridge` 和 `AppData/Local/CodexAntigravityBridge` Python 环境 |
-| DeepSeek 文本复核 | 用户目录下的 `.gemini/config/deepseek-mcp/server.mjs` |
-| DeepSeek 只读计划和受限写入 | 用户目录下的 `Documents/Codex/tools/deepseek-bridge/server.mjs`，项目须已授权登记 |
-| 标题栏入口 | 支持 Trio 的相邻 CodexMonitor 或反重力用量插件及配套启动配置 |
 
 ### 数据与授权
 
@@ -42,7 +78,7 @@ npm.cmd run test:panel
 默认静默运行。新任务和续接只更新本机任务库，已打开的面板会继续刷新。需要查看时点标题栏的 Trio，或执行 `node --no-warnings trio.mjs open`。只有明确希望随任务弹出时才向 `start` 传 `"openPanel":true`。
 
 - **Codex** 点击用量条左侧的「Trio」展开或收起看板。两块面板各自开关，空间足够时左右并排。窗口过窄时使用右键菜单。托盘图标默认隐藏，右键监控条可打开 Trio、退出或勾选「显示托盘图标」。暂停标题栏时临时显示图标，右键选择「恢复标题栏」即可恢复。旧的 `CodexMonitor.Trio.exe` 入口仍可用。
-- **反重力** 在顶部运行计数左侧点击「Trio」。再次点击收起。看板和原监控各自开关，原插件保留自己的焦点策略。独立的 `Trio.exe --antigravity-button` 通过可访问性接口定位原监控栏。移动或调整窗口大小时，按钮和已展开的看板按 Windows 窗口位置事件同步移动，停下后再校准。无需修改原插件。窗口过窄、原插件隐藏或定位失败时按钮自动隐藏。插件更新若改变控件标识，需要更新定位逻辑。
+- **反重力** 点击标题栏的「Trio」展开或收起看板。`Trio.exe --antigravity-button` 优先定位原用量插件，找不到时会尝试使用标题栏空位。看板与用量插件独立开关，移动或调整窗口大小时同步跟随。窗口过窄或定位失败时自动隐藏按钮，不修改第三方插件。
 - **独立打开** 可使用 `Trio.exe`。两端共用本机任务库，标题栏入口优先选取对应主控的最近任务。若同一主控有多个项目，请核对任务和工作区。
 
 两块面板为 540 × 608 个 Windows 逻辑像素，在本机 150% 缩放下为 810 × 912 像素，屏幕空间不足时内部滚动。反重力的独立启动配置在 `%USERPROFILE%\.gemini\config\sidecars\trio-monitor\sidecar.json`，CodexMonitor 也会在反重力切到前台时检查入口。二者共用单实例锁。反重力退出约 35 秒后，入口进程自行结束。没有新增 Windows 服务、监听端口或手机端。

@@ -41,14 +41,30 @@ export function installation(){
   }catch{}
   return {
     panel:existsSync(panel),codexMonitor:existsSync(path.join(dir,'..','CodexMonitor','CodexMonitor.exe')),
-    antigravityPlugin:existsSync(path.join(gem,'plugins','usage-monitor','plugin.json')),sidecar,
+    sidecar,
     workflow:['README.md','trio.mjs','module-files.mjs','module_turn.py'].every(name=>existsSync(path.join(dir,name))),
     codexSkill:wired(path.join(homedir(),'.codex','skills','trio','SKILL.md'),'codex'),
     antigravitySkill:wired(path.join(gem,'skills','trio','SKILL.md'),'antigravity'),
     reviewBridge:[path.join(bridge,'.venv','Scripts','python.exe'),path.join(gem,'codex-bridge','bridge.py'),
       path.join(homedir(),'Documents','Codex','tools','antigravity-bridge','bridge.py'),path.join(dir,'review.py')].every(existsSync),
-    dsHarness:existsSync(path.join(base,'server.mjs')),dsText:existsSync(textPath)
+    dsHarness:['server.mjs','lib/codex-consent.mjs','settings.json','guard.mjs'].every(f=>existsSync(path.join(base,f))),
+    dsText:existsSync(textPath)&&existsSync(path.join(path.dirname(textPath),'lib','guard-hook.mjs'))
   };
+}
+// File presence is not proof of sign-in. Never read credentials or run a paid probe.
+export function readiness(){
+  const gem=path.join(homedir(),'.gemini','config');
+  const json=file=>{try{return JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))??{}}catch{return {}}};
+  const launch=json(path.join(gem,'codex-bridge','launch.json'));
+  const ds=json(path.join(base,'settings.json'));
+  const file=f=>typeof f==='string'&&path.isAbsolute(f)&&existsSync(f);
+  const shared=file(ds.credentialFile);
+  return {codexCLI:file(launch.codex),antigravityCLI:file(launch.antigravity),harnessCLI:file(ds.dshCli),
+    harnessCredentialFile:shared,textCredentialFile:file(path.join(gem,'deepseek-mcp','secrets','deepseek.dpapi'))||
+      file(path.join(base,'secrets','deepseek.dpapi')),
+    registeredProjects:Array.isArray(ds.allowedWorkspaces)?ds.allowedWorkspaces.length:0,
+    antigravityUsagePlugin:existsSync(path.join(gem,'plugins','usage-monitor','plugin.json')),
+    loginVerified:false};
 }
 export function reviewThread(cwd,session){
   let sessions;

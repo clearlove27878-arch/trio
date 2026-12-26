@@ -264,12 +264,10 @@ def turn_metadata(api, stdout, logfile):
 
 async def watched_process(api, command, payload, cwd, progress):
     """Same bridge worker and kill-on-close job. Read its live NDJSON before EOF."""
-    import win32api
-    import win32con
-    import win32job
+    Job = runpy.run_path(str(Path(__file__).parent / "components/bridge/windows_job.py"))["Job"]
 
     env = api["child_environment"]("antigravity", Path(command[0]))
-    job = win32job.CreateJobObject(None, "")
+    job = Job()
     worker = None
     attached = False
     readers = []
@@ -302,19 +300,11 @@ async def watched_process(api, command, payload, cwd, progress):
                 return
 
     try:
-        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-        limits["BasicLimitInformation"]["LimitFlags"] = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
         worker = await asyncio.create_subprocess_exec(
             sys.executable, "-I", str(api["ENTRYPOINT"]), "_worker", *command,
             cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW, limit=8 * 1024 * 1024)
-        process = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE,
-                                      False, worker.pid)
-        try:
-            win32job.AssignProcessToJobObject(job, process)
-        finally:
-            process.Close()
+        job.attach(worker.pid)
         attached = True
         # The bridge worker cannot launch the vendor process before it gets stdin.
         readers = [asyncio.create_task(read_stdout()), asyncio.create_task(read_stderr()),
@@ -324,7 +314,7 @@ async def watched_process(api, command, payload, cwd, progress):
         while True:
             left = progress.remaining()
             if left <= 0:
-                win32job.TerminateJobObject(job, 124)
+                job.terminate(124)
                 await asyncio.wait_for(worker.wait(), 5)
                 return worker.returncode, b"", b"", True
             done, _ = await asyncio.wait(readers, timeout=min(5, left, max(.25, left / 2)))
@@ -334,7 +324,7 @@ async def watched_process(api, command, payload, cwd, progress):
                 return worker.returncode, bytes(output), readers[1].result(), False
             progress.scan()
     finally:
-        job.Close()
+        job.close()
         if worker is not None and not attached and worker.returncode is None:
             with suppress(ProcessLookupError):
                 worker.kill()

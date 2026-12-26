@@ -5,7 +5,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {installation,codexConsent} from './adapters.mjs';
+import {installation,codexConsent,readiness} from './adapters.mjs';
 import {loadCatalog} from './planner/catalog.mjs';
 import {plan} from './planner/models.mjs';
 
@@ -124,7 +124,7 @@ async function command(){
       id:r.id,phase:r.phase,owner:t.owner,stage:t.stage,observation:t.observation
     })));
     const incomplete=rooms.filter(r=>r.usageMissing).map(r=>({id:r.id,missing:r.usageMissing}));
-    return {ok:Object.values(checks).every(Boolean),checks,active,incomplete,
+    return {ok:Object.values(checks).every(Boolean),checks,readiness:readiness(),active,incomplete,
       finished:rooms.filter(r=>r.phase==='已验收').length,rooms:rooms.length};
   }
   if(op==='list')return core.list().filter(r=>!r.archived).map(r=>({id:r.id,title:r.title,host:r.host,phase:core.view(r).phase,rev:r.rev}));

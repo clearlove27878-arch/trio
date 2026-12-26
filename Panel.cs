@@ -48,9 +48,17 @@ public partial class TrioPanel:UserControl {
   static string Number(D data,string key){
     long n;return long.TryParse(Str(data,key),out n)?n.ToString("N0",CultureInfo.InvariantCulture):"—";
   }
-  static D CLI(string args){
+  internal static string NodePath(){
+    string file=System.IO.Path.Combine(dir,"node.path");
+    if(File.Exists(file)){
+      string exe=File.ReadAllText(file).Trim();
+      if(System.IO.Path.IsPathRooted(exe)&&String.Equals(System.IO.Path.GetFileName(exe),"node.exe",StringComparison.OrdinalIgnoreCase)&&File.Exists(exe))return exe;
+    }
     string node=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"nodejs\node.exe");
-    var pi=new ProcessStartInfo(File.Exists(node)?node:"node.exe","--no-warnings trio.mjs "+args){
+    return File.Exists(node)?node:"node.exe";
+  }
+  static D CLI(string args){
+    var pi=new ProcessStartInfo(NodePath(),"--no-warnings trio.mjs "+args){
       WorkingDirectory=dir,CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8};
     using(var p=Process.Start(pi)){
       var result=p.StandardOutput.ReadToEndAsync();
